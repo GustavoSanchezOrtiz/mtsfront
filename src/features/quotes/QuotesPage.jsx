@@ -38,11 +38,25 @@ import {
   Wallet,
   ArrowUpRight,
   Copy,
+  Package,
+  ClipboardPaste,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import apiClient from '../../lib/axios';
 import GlideSelect from '../../components/GlideSelect';
 import SearchableCombobox from '../../components/SearchableCombobox';
 import EmailRegistryInput from '../../components/EmailRegistryInput';
+import PartidaRichEditor from '../../components/PartidaRichEditor';
+import FormattedPartidaText from '../../components/FormattedPartidaText';
+import {
+  looksLikeMaterialTablePaste,
+  parseMaterialTable,
+} from '../../lib/materialTableParser';
+import {
+  getUnidadSelectOptions,
+  formatCantidadWithUnidad,
+} from '../../lib/quantityUnits';
 import {
   Skeleton,
   QuotesGridSkeleton,
@@ -105,6 +119,27 @@ export const ESTADOS_COTIZACION = {
     dotClass: 'bg-rose-400',
     buttonActiveClass: 'bg-rose-500/20 text-rose-300 border-rose-500/50 shadow-sm',
     icon: XCircle,
+  },
+};
+
+const ITEM_VIEW_TYPES = {
+  partida: {
+    key: 'partida',
+    singular: 'Partida',
+    plural: 'Partidas',
+    placeholder: 'Descripción técnica de la partida (negritas, listas —, • o 1. 2.)...',
+  },
+  concepto: {
+    key: 'concepto',
+    singular: 'Concepto',
+    plural: 'Conceptos',
+    placeholder: 'Descripción del concepto (negritas, listas —, • o 1. 2.)...',
+  },
+  material: {
+    key: 'material',
+    singular: 'Material',
+    plural: 'Materiales',
+    placeholder: 'Especificación o descripción del material...',
   },
 };
 
@@ -208,13 +243,20 @@ export const QuotesPage = () => {
   const [savedEmails, setSavedEmails] = useState([]);
   const [isEditingDetailEmail, setIsEditingDetailEmail] = useState(false);
   const [detailEmailValue, setDetailEmailValue] = useState('');
+  const [detailLinkedEmail, setDetailLinkedEmail] = useState('');
   const [isSavingDetailEmail, setIsSavingDetailEmail] = useState(false);
+
+  // Importador determinista de materiales (sin IA)
+  const [materialPasteText, setMaterialPasteText] = useState('');
+  const [materialPriceMode, setMaterialPriceMode] = useState('auto');
+  const [isMaterialImporterOpen, setIsMaterialImporterOpen] = useState(false);
 
   // Formulario del Presupuesto Comercial
   const initialQuoteForm = {
     numero_presupuesto: '',
     nombre_proyecto: '',
     correo_contacto: '',
+    linked_email: '',
     cliente_id: '',
     planta_id: '',
     moneda: 'MXN',
@@ -227,7 +269,7 @@ export const QuotesPage = () => {
       'Salvo fluctuación importando del Peso-Dólar. Los precios están sujetos a cambio por variación en costos de material sin previo aviso. El IVA no se incluye en la presente cotización, dicho impuesto será adicionado al momento de facturar.',
     estado: 'borrador',
     usuarios_asignados_ids: [],
-    partidas: [{ descripcion: '', cantidad: 1, precio_unitario: '' }],
+    partidas: [{ tipo: 'partida', descripcion: '', cantidad: 1, unidad: '', precio_unitario: '' }],
   };
   const [quoteForm, setQuoteForm] = useState(initialQuoteForm);
 
@@ -396,10 +438,13 @@ export const QuotesPage = () => {
           ...prev.filter((item) => item.id !== res.data.id && item.correo !== res.data.correo),
         ]);
         showToast(`Correo ${res.data.correo} guardado en el registro.`);
+        return res.data;
       }
+      return null;
     } catch (err) {
       console.error('Error al guardar correo:', err);
       showToast(err.response?.data?.detail || 'No se pudo guardar el correo.');
+      throw err;
     }
   };
 
@@ -612,6 +657,89 @@ export const QuotesPage = () => {
     });
   }, [plants]);
 
+  const resolvePartidaUnitPrice = (p) => {
+    if (
+      p?.tipo === 'concepto' &&
+      (p.precio_unitario === '' || p.precio_unitario === null || p.precio_unitario === undefined)
+    ) {
+      return 0;
+    }
+    return parseFloat(p?.precio_unitario);
+  };
+
+  const isPartidaValid = (p) => {
+    const unitPrice = resolvePartidaUnitPrice(p);
+    return Boolean(p?.descripcion?.trim()) && Number.isFinite(unitPrice) && unitPrice >= 0;
+  };
+
+  const parsedMaterialPreview = useMemo(() => {
+    if (!materialPasteText.trim()) {
+      return { items: [], skippedLines: [], inferredColumnMeaning: 'col3' };
+    }
+    return parseMaterialTable(materialPasteText, materialPriceMode);
+  }, [materialPasteText, materialPriceMode]);
+
+  const applyParsedMaterials = (mode = 'append', overrideItems = null, replaceIndex = null) => {
+    const itemsToApply = overrideItems || parsedMaterialPreview.items;
+    if (!itemsToApply || itemsToApply.length === 0) {
+      showToast('No se detectaron filas de material con cantidad y precio.');
+      return;
+    }
+
+    const mappedRows = itemsToApply.map((it) => ({
+      tipo: 'material',
+      descripcion: it.descripcion,
+      cantidad: it.cantidad,
+      unidad: '',
+      precio_unitario: it.precio_unitario,
+    }));
+
+    if (replaceIndex !== null && replaceIndex >= 0) {
+      const targetRow = quoteForm.partidas[replaceIndex];
+      if (targetRow?.id) {
+        setDeletedPartidaIds((prev) => Array.from(new Set([...prev, targetRow.id])));
+      }
+      setQuoteForm((prev) => ({
+        ...prev,
+        partidas: [
+          ...prev.partidas.slice(0, replaceIndex),
+          ...mappedRows,
+          ...prev.partidas.slice(replaceIndex + 1),
+        ],
+      }));
+    } else if (mode === 'replace') {
+      const idsToDelete = quoteForm.partidas
+        .filter((p) => p.id)
+        .map((p) => p.id);
+      if (idsToDelete.length > 0) {
+        setDeletedPartidaIds((prev) => Array.from(new Set([...prev, ...idsToDelete])));
+      }
+      setQuoteForm((prev) => ({
+        ...prev,
+        partidas: mappedRows,
+      }));
+    } else {
+      setQuoteForm((prev) => {
+        const cleanedExisting = prev.partidas.filter(
+          (p) =>
+            p.id ||
+            (p.descripcion && p.descripcion.trim()) ||
+            (p.precio_unitario !== '' && Number(p.precio_unitario) > 0)
+        );
+        return {
+          ...prev,
+          partidas: [...cleanedExisting, ...mappedRows],
+        };
+      });
+    }
+
+    setMaterialPasteText('');
+    setIsMaterialImporterOpen(false);
+    showToast(
+      `${mappedRows.length} ${mappedRows.length === 1 ? 'material cargado' : 'materiales cargados'} automáticamente.`
+    );
+  };
+
   /**
    * Cálculos financieros en vivo del formulario (sin sumar IVA en cotización)
    */
@@ -634,6 +762,9 @@ export const QuotesPage = () => {
     setDeletedPartidaIds([]);
     setCurrentStep(1);
     setWizardError(null);
+    setMaterialPasteText('');
+    setMaterialPriceMode('auto');
+    setIsMaterialImporterOpen(false);
 
     // Asignar inmediatamente el número más chico disponible calculado de forma local
     const localNext = getNextAvailableQuoteNumber(quotes);
@@ -678,6 +809,9 @@ export const QuotesPage = () => {
       setDeletedPartidaIds([]);
       setCurrentStep(1);
       setWizardError(null);
+      setMaterialPasteText('');
+      setMaterialPriceMode('auto');
+      setIsMaterialImporterOpen(false);
 
       // Si tiene cliente, precargar sus plantas
       if (fullQuote.cliente_id) {
@@ -687,7 +821,8 @@ export const QuotesPage = () => {
       setQuoteForm({
         numero_presupuesto: fullQuote.numero_presupuesto || '',
         nombre_proyecto: fullQuote.nombre_proyecto || '',
-        correo_contacto: fullQuote.correo_contacto || fullQuote.atencion_a || '',
+        correo_contacto: fullQuote.atencion_a || fullQuote.correo_contacto || '',
+        linked_email: fullQuote.correo_contacto || '',
         cliente_id: fullQuote.cliente_id ? String(fullQuote.cliente_id) : '',
         planta_id: fullQuote.planta_id ? String(fullQuote.planta_id) : '',
         moneda: fullQuote.moneda || 'MXN',
@@ -717,11 +852,13 @@ export const QuotesPage = () => {
           items.length > 0
             ? items.map((it) => ({
                 id: it.id,
+                tipo: Number(it.precio_unitario) === 0 ? 'concepto' : 'partida',
                 descripcion: it.descripcion,
                 cantidad: it.cantidad,
+                unidad: it.unidad || '',
                 precio_unitario: it.precio_unitario,
               }))
-            : [{ descripcion: '', cantidad: 1, precio_unitario: '' }],
+            : [{ tipo: 'partida', descripcion: '', cantidad: 1, unidad: '', precio_unitario: '' }],
       });
 
       setIsWizardModalOpen(true);
@@ -740,7 +877,8 @@ export const QuotesPage = () => {
     setSelectedQuoteDetail(quote);
     setIsEditingAssignments(false);
     setIsEditingDetailEmail(false);
-    setDetailEmailValue(quote.correo_contacto || quote.atencion_a || '');
+    setDetailEmailValue(quote.atencion_a || quote.correo_contacto || '');
+    setDetailLinkedEmail(quote.correo_contacto || '');
     setDetailAssignedIds(
       Array.isArray(quote.usuarios_asignados_ids) ? quote.usuarios_asignados_ids : []
     );
@@ -753,7 +891,8 @@ export const QuotesPage = () => {
       ]);
       if (quoteRes.data) {
         setSelectedQuoteDetail(quoteRes.data);
-        setDetailEmailValue(quoteRes.data.correo_contacto || quoteRes.data.atencion_a || '');
+        setDetailEmailValue(quoteRes.data.atencion_a || quoteRes.data.correo_contacto || '');
+        setDetailLinkedEmail(quoteRes.data.correo_contacto || '');
         setDetailAssignedIds(
           Array.isArray(quoteRes.data.usuarios_asignados_ids)
             ? quoteRes.data.usuarios_asignados_ids
@@ -776,28 +915,36 @@ export const QuotesPage = () => {
    */
   const handleSaveDetailEmail = async () => {
     if (!selectedQuoteDetail) return;
-    const cleaned = detailEmailValue.trim().toLowerCase();
-    if (!cleaned) {
-      showToast('Ingresa un correo electrónico válido.');
+    const rawValue = detailEmailValue.trim();
+    if (!rawValue) {
+      showToast('Ingresa un nombre o correo electrónico válido.');
       return;
     }
+    const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawValue);
+    const resolvedAtencion = isEmail ? rawValue.toLowerCase() : rawValue;
+    const resolvedCorreo = isEmail
+      ? rawValue.toLowerCase()
+      : detailLinkedEmail.trim().toLowerCase() || null;
     try {
       setIsSavingDetailEmail(true);
       const res = await apiClient.put(`/cotizaciones/${selectedQuoteDetail.id}`, {
-        atencion_a: cleaned,
-        correo_contacto: cleaned,
+        atencion_a: resolvedAtencion,
+        correo_contacto: resolvedCorreo,
       });
       if (res.data) {
         setSelectedQuoteDetail(res.data);
-        setDetailEmailValue(res.data.correo_contacto || res.data.atencion_a || '');
+        setDetailEmailValue(res.data.atencion_a || res.data.correo_contacto || '');
+        setDetailLinkedEmail(res.data.correo_contacto || '');
         setQuotes((prev) => prev.map((q) => (q.id === res.data.id ? res.data : q)));
       }
       setIsEditingDetailEmail(false);
-      fetchSavedEmails();
-      showToast('Correo de atención guardado en la cotización y en el registro.');
+      if (resolvedCorreo) {
+        fetchSavedEmails();
+      }
+      showToast('Atención y correo guardados correctamente.');
     } catch (err) {
       console.error('Error al actualizar correo de contacto:', err);
-      showToast(err.response?.data?.detail || 'No se pudo guardar el correo.');
+      showToast(err.response?.data?.detail || 'No se pudo guardar el dato de atención.');
     } finally {
       setIsSavingDetailEmail(false);
     }
@@ -939,27 +1086,69 @@ export const QuotesPage = () => {
   /**
    * Manejo dinámico de partidas en el Wizard
    */
-  const handleAddPartida = () => {
-    setQuoteForm({
-      ...quoteForm,
-      partidas: [...quoteForm.partidas, { descripcion: '', cantidad: 1, precio_unitario: '' }],
+  const handleAddPartida = (tipo = 'partida') => {
+    setQuoteForm((prev) => ({
+      ...prev,
+      partidas: [
+        ...prev.partidas,
+        {
+          tipo,
+          descripcion: '',
+          cantidad: 1,
+          unidad: '',
+          precio_unitario: tipo === 'concepto' ? 0 : '',
+        },
+      ],
+    }));
+  };
+
+  const handleChangePartidaTipo = (index, nextTipo) => {
+    setQuoteForm((prev) => {
+      const updated = [...prev.partidas];
+      const current = updated[index];
+      if (!current) return prev;
+      let nextPrice = current.precio_unitario;
+      if (nextTipo === 'concepto' && (nextPrice === '' || nextPrice === null || nextPrice === undefined)) {
+        nextPrice = 0;
+      }
+      updated[index] = {
+        ...current,
+        tipo: nextTipo,
+        precio_unitario: nextPrice,
+      };
+      return { ...prev, partidas: updated };
     });
   };
 
   const handleUpdatePartida = (index, field, value) => {
-    const updated = [...quoteForm.partidas];
-    updated[index] = { ...updated[index], [field]: value };
-    setQuoteForm({ ...quoteForm, partidas: updated });
+    setQuoteForm((prev) => {
+      const updated = [...prev.partidas];
+      updated[index] = { ...updated[index], [field]: value };
+      return { ...prev, partidas: updated };
+    });
   };
 
   const handleRemovePartida = (index) => {
     if (quoteForm.partidas.length <= 1) return;
     const itemToRemove = quoteForm.partidas[index];
-    if (itemToRemove.id) {
+    if (itemToRemove?.id) {
       setDeletedPartidaIds((prev) => [...prev, itemToRemove.id]);
     }
-    const updated = quoteForm.partidas.filter((_, i) => i !== index);
-    setQuoteForm({ ...quoteForm, partidas: updated });
+    setQuoteForm((prev) => ({
+      ...prev,
+      partidas: prev.partidas.filter((_, i) => i !== index),
+    }));
+  };
+
+  const handleMovePartida = (index, direction) => {
+    const targetIndex = index + direction;
+    setQuoteForm((prev) => {
+      if (targetIndex < 0 || targetIndex >= prev.partidas.length) return prev;
+      const updated = [...prev.partidas];
+      const [moved] = updated.splice(index, 1);
+      updated.splice(targetIndex, 0, moved);
+      return { ...prev, partidas: updated };
+    });
   };
 
   /**
@@ -980,7 +1169,7 @@ export const QuotesPage = () => {
       return;
     }
     if (!quoteForm.correo_contacto.trim()) {
-      setWizardError('Por favor selecciona o ingresa el correo de atención.');
+      setWizardError('Por favor ingresa o selecciona el nombre o correo de atención.');
       return;
     }
     setWizardError(null);
@@ -988,11 +1177,9 @@ export const QuotesPage = () => {
   };
 
   const handleNextStep2 = () => {
-    const validPartidas = quoteForm.partidas.filter(
-      (p) => p.descripcion.trim() && parseFloat(p.precio_unitario) >= 0
-    );
+    const validPartidas = quoteForm.partidas.filter(isPartidaValid);
     if (validPartidas.length === 0) {
-      setWizardError('Agrega al menos una partida técnica con descripción y precio unitario.');
+      setWizardError('Agrega al menos una partida, concepto o material con descripción válida.');
       return;
     }
     setWizardError(null);
@@ -1022,12 +1209,18 @@ export const QuotesPage = () => {
       setIsSubmitting(true);
       setWizardError(null);
 
-      const normalizedEmail = quoteForm.correo_contacto.trim().toLowerCase();
+      const rawAttention = quoteForm.correo_contacto.trim();
+      const isAttentionEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawAttention);
+      const resolvedAtencion = isAttentionEmail ? rawAttention.toLowerCase() : rawAttention;
+      const resolvedCorreo = isAttentionEmail
+        ? rawAttention.toLowerCase()
+        : (quoteForm.linked_email || '').trim().toLowerCase() || null;
+
       const quotePayload = {
         numero_presupuesto: quoteForm.numero_presupuesto.trim(),
         nombre_proyecto: quoteForm.nombre_proyecto.trim(),
-        atencion_a: normalizedEmail,
-        correo_contacto: normalizedEmail,
+        atencion_a: resolvedAtencion,
+        correo_contacto: resolvedCorreo,
         cliente_id: parseInt(quoteForm.cliente_id, 10),
         planta_id: quoteForm.planta_id ? parseInt(quoteForm.planta_id, 10) : null,
         moneda: (quoteForm.moneda || 'MXN').trim(),
@@ -1043,9 +1236,7 @@ export const QuotesPage = () => {
           : [],
       };
 
-      const validPartidas = quoteForm.partidas.filter(
-        (p) => p.descripcion.trim() && parseFloat(p.precio_unitario) >= 0
-      );
+      const validPartidas = quoteForm.partidas.filter(isPartidaValid);
 
       if (editingQuoteId) {
         // === ACTUALIZACIÓN (PUT) ===
@@ -1060,20 +1251,28 @@ export const QuotesPage = () => {
           }
         }
 
-        // Actualizar existentes o crear nuevas partidas
-        for (const partida of validPartidas) {
+        // Actualizar existentes o crear nuevas partidas respetando su orden exacto
+        for (let orderIdx = 0; orderIdx < validPartidas.length; orderIdx++) {
+          const partida = validPartidas[orderIdx];
+          const resolvedUnit = resolvePartidaUnitPrice(partida);
+          const safeUnitPrice = Number.isFinite(resolvedUnit) ? resolvedUnit : 0;
+          const cleanUnidad = (partida.unidad || '').trim() || null;
           if (partida.id) {
             await apiClient.put(`/partidas-cotizacion/${partida.id}`, {
               descripcion: partida.descripcion.trim(),
               cantidad: parseFloat(partida.cantidad) || 1,
-              precio_unitario: parseFloat(partida.precio_unitario) || 0,
+              unidad: cleanUnidad,
+              orden: orderIdx,
+              precio_unitario: safeUnitPrice,
             });
           } else {
             await apiClient.post('/partidas-cotizacion/', {
               cotizacion_id: editingQuoteId,
               descripcion: partida.descripcion.trim(),
               cantidad: parseFloat(partida.cantidad) || 1,
-              precio_unitario: parseFloat(partida.precio_unitario) || 0,
+              unidad: cleanUnidad,
+              orden: orderIdx,
+              precio_unitario: safeUnitPrice,
             });
           }
         }
@@ -1084,12 +1283,17 @@ export const QuotesPage = () => {
         const quoteRes = await apiClient.post('/cotizaciones/', quotePayload);
         const createdQuote = quoteRes.data;
 
-        for (const partida of validPartidas) {
+        for (let orderIdx = 0; orderIdx < validPartidas.length; orderIdx++) {
+          const partida = validPartidas[orderIdx];
+          const resolvedUnit = resolvePartidaUnitPrice(partida);
+          const cleanUnidad = (partida.unidad || '').trim() || null;
           await apiClient.post('/partidas-cotizacion/', {
             cotizacion_id: createdQuote.id,
             descripcion: partida.descripcion.trim(),
             cantidad: parseFloat(partida.cantidad) || 1,
-            precio_unitario: parseFloat(partida.precio_unitario) || 0,
+            unidad: cleanUnidad,
+            orden: orderIdx,
+            precio_unitario: Number.isFinite(resolvedUnit) ? resolvedUnit : 0,
           });
         }
 
@@ -1450,7 +1654,7 @@ export const QuotesPage = () => {
                   <th className="py-3 px-4">Presupuesto</th>
                   <th className="py-3 px-4">Proyecto</th>
                   <th className="py-3 px-4">Cliente</th>
-                  <th className="py-3 px-4">Atención (Correo)</th>
+                  <th className="py-3 px-4">Atención a</th>
                   <th className="py-3 px-4">Fecha</th>
                   <th className="py-3 px-4">Total</th>
                   <th className="py-3 px-4">Estado</th>
@@ -1485,14 +1689,24 @@ export const QuotesPage = () => {
                         )}
                       </td>
                       <td className="py-3.5 px-4 font-sans text-zinc-400 whitespace-nowrap">
-                        {quote.correo_contacto || quote.atencion_a ? (
+                        {quote.atencion_a || quote.correo_contacto ? (
                           <span
                             className="flex items-center gap-1.5"
-                            title={quote.correo_contacto || quote.atencion_a}
+                            title={
+                              quote.atencion_a &&
+                              quote.correo_contacto &&
+                              quote.atencion_a.toLowerCase() !== quote.correo_contacto.toLowerCase()
+                                ? `${quote.atencion_a} (${quote.correo_contacto})`
+                                : quote.atencion_a || quote.correo_contacto
+                            }
                           >
-                            <Mail className="w-3 h-3 text-zinc-600 shrink-0" />
+                            {(quote.atencion_a || quote.correo_contacto || '').includes('@') ? (
+                              <Mail className="w-3 h-3 text-zinc-600 shrink-0" />
+                            ) : (
+                              <User className="w-3 h-3 text-zinc-600 shrink-0" />
+                            )}
                             <span className="truncate max-w-[160px] xl:max-w-[200px]">
-                              {quote.correo_contacto || quote.atencion_a}
+                              {quote.atencion_a || quote.correo_contacto}
                             </span>
                           </span>
                         ) : (
@@ -1657,14 +1871,25 @@ export const QuotesPage = () => {
                               </span>
                             </div>
                           ) : null}
-                          {quote.correo_contacto || quote.atencion_a ? (
+                          {quote.atencion_a || quote.correo_contacto ? (
                             <div
                               className="hidden sm:flex items-center gap-1.5 text-zinc-500 text-[11px] truncate"
-                              title={quote.correo_contacto || quote.atencion_a}
+                              title={
+                                quote.atencion_a &&
+                                quote.correo_contacto &&
+                                quote.atencion_a.toLowerCase() !==
+                                  quote.correo_contacto.toLowerCase()
+                                  ? `${quote.atencion_a} (${quote.correo_contacto})`
+                                  : quote.atencion_a || quote.correo_contacto
+                              }
                             >
-                              <Mail className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
+                              {(quote.atencion_a || quote.correo_contacto || '').includes('@') ? (
+                                <Mail className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
+                              ) : (
+                                <User className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
+                              )}
                               <span className="truncate">
-                                {quote.correo_contacto || quote.atencion_a}
+                                {quote.atencion_a || quote.correo_contacto}
                               </span>
                             </div>
                           ) : null}
@@ -2001,22 +2226,33 @@ export const QuotesPage = () => {
                         />
                       </div>
 
-                      {/* Atención a (Correo con registro de envíos anteriores) */}
+                      {/* Atención a (Nombre o correo con registro de envíos anteriores) */}
                       <div className="space-y-1 sm:col-span-2">
                         <label className="text-[11px] font-poppins text-zinc-400 block font-semibold truncate">
-                          Atención a (Correo) *
+                          Atención a (Nombre o correo) *
                         </label>
                         <EmailRegistryInput
                           required
                           value={quoteForm.correo_contacto}
                           onChange={(val) =>
-                            setQuoteForm((prev) => ({ ...prev, correo_contacto: val }))
+                            setQuoteForm((prev) => ({
+                              ...prev,
+                              correo_contacto: val,
+                              linked_email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.trim())
+                                ? val.trim().toLowerCase()
+                                : prev.linked_email,
+                            }))
                           }
                           savedEmails={savedEmails}
                           clienteId={quoteForm.cliente_id}
+                          onEmailRegistered={(saved) => {
+                            if (saved?.correo) {
+                              setQuoteForm((prev) => ({ ...prev, linked_email: saved.correo }));
+                            }
+                          }}
                           onSaveNew={handleSaveNewEmail}
                           onDeleteSaved={handleDeleteSavedEmail}
-                          placeholder="Seleccionar un correo anterior o escribir uno nuevo..."
+                          placeholder="Nombre de contacto o correo electrónico..."
                         />
                       </div>
                     </div>
@@ -2077,27 +2313,177 @@ export const QuotesPage = () => {
                 )}
 
                 {/* ================================================================= */}
-                {/* PASO 2: PARTIDAS TÉCNICAS (CONCEPTO, CANTIDAD, PRECIO UNITARIO)   */}
+                {/* PASO 2: PARTIDAS / CONCEPTOS / MATERIALES                          */}
                 {/* ================================================================= */}
                 {currentStep === 2 && (
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between pb-1 gap-2">
+                  <div className="space-y-3.5">
+                    {/* Cabecera de partidas mixtas (solo cambia la vista, no el PDF) */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
                       <span className="text-xs font-poppins text-zinc-400 font-semibold truncate">
-                        Partidas ({quoteForm.partidas.length})
+                        Elementos de la cotización ({quoteForm.partidas.length})
                       </span>
-                      <button
-                        type="button"
-                        onClick={handleAddPartida}
-                        className="h-9 sm:h-8 px-3 bg-zinc-800 hover:bg-zinc-700 text-amber-400 hover:text-amber-300 rounded-lg text-xs font-poppins flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Agregar Partida</span>
-                      </button>
+
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setIsMaterialImporterOpen((prev) => !prev)}
+                          className={`h-8 px-2.5 border rounded-lg text-xs font-poppins flex items-center gap-1.5 transition-colors cursor-pointer ${
+                            isMaterialImporterOpen
+                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                              : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300 hover:text-amber-300'
+                          }`}
+                        >
+                          <ClipboardPaste className="w-3.5 h-3.5 text-amber-400" />
+                          <span>{isMaterialImporterOpen ? 'Ocultar pegado' : 'Pegar materiales'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddPartida('partida')}
+                          className="h-8 px-2.5 bg-zinc-800 hover:bg-zinc-700 text-amber-400 hover:text-amber-300 rounded-lg text-xs font-poppins flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Partida</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddPartida('concepto')}
+                          className="h-8 px-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-amber-300 rounded-lg text-xs font-poppins flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Concepto</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddPartida('material')}
+                          className="h-8 px-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-amber-300 rounded-lg text-xs font-poppins flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Material</span>
+                        </button>
+                      </div>
                     </div>
 
+                    {/* Pegado inteligente determinista (sin IA) para agregar materiales */}
+                    {isMaterialImporterOpen && (
+                      <div className="p-3 bg-zinc-950/80 border border-amber-500/30 rounded-2xl space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-poppins font-semibold text-amber-300">
+                            <Package className="w-3.5 h-3.5 shrink-0" />
+                            <span>Pegado automático de materiales</span>
+                          </div>
+                          <span className="text-[10px] font-inter text-zinc-400">
+                            Detecta descripción, cantidad y P.U. (omite filas TOTAL)
+                          </span>
+                        </div>
+
+                        <textarea
+                          rows={3}
+                          value={materialPasteText}
+                          onChange={(e) => setMaterialPasteText(e.target.value)}
+                          placeholder={'Pega aquí filas desde Excel o tabla:\nViga IPR 38.7 kg/m, 12" × 6 ½"\t32\t$65,935.17\t$493,021.25'}
+                          className="w-full p-2.5 bg-zinc-900/80 border border-zinc-800 focus:border-amber-400 rounded-xl text-xs font-inter text-zinc-200 placeholder-zinc-600 outline-none resize-y min-h-[72px] custom-scrollbar"
+                        />
+
+                        {parsedMaterialPreview.items.length > 0 && (
+                          <div className="space-y-2 pt-1 border-t border-zinc-800/80">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-poppins font-semibold">
+                                  {parsedMaterialPreview.items.length} materiales detectados
+                                </span>
+                                {parsedMaterialPreview.skippedLines.length > 0 && (
+                                  <span className="text-zinc-500 font-inter">
+                                    ({parsedMaterialPreview.skippedLines.length} fila omitida, p. ej. TOTAL)
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-lg p-0.5 font-inter">
+                                {[
+                                  { key: 'auto', label: 'Auto' },
+                                  { key: 'div_total', label: 'Total ÷ Cant.' },
+                                  { key: 'col3', label: 'Col. 3 como P.U.' },
+                                ].map((modeOpt) => (
+                                  <button
+                                    key={modeOpt.key}
+                                    type="button"
+                                    onClick={() => setMaterialPriceMode(modeOpt.key)}
+                                    className={`px-2 py-0.5 rounded-md text-[10px] transition-colors cursor-pointer ${
+                                      materialPriceMode === modeOpt.key
+                                        ? 'bg-amber-500/20 text-amber-300 font-semibold'
+                                        : 'text-zinc-400 hover:text-zinc-200'
+                                    }`}
+                                  >
+                                    {modeOpt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="max-h-36 overflow-y-auto border border-zinc-800/80 rounded-xl bg-zinc-900/50 custom-scrollbar">
+                              <table className="w-full text-left text-[11px] font-inter">
+                                <thead className="bg-zinc-900 text-zinc-400 sticky top-0">
+                                  <tr>
+                                    <th className="px-2.5 py-1.5">Material</th>
+                                    <th className="px-2 py-1.5 text-center">Cant.</th>
+                                    <th className="px-2 py-1.5 text-right">P.U.</th>
+                                    <th className="px-2.5 py-1.5 text-right">Importe</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-zinc-800/60 text-zinc-200">
+                                  {parsedMaterialPreview.items.map((row, rIdx) => (
+                                    <tr key={rIdx}>
+                                      <td className="px-2.5 py-1 truncate max-w-[200px]">
+                                        {row.descripcion}
+                                      </td>
+                                      <td className="px-2 py-1 text-center tabular-nums">
+                                        {row.cantidad}
+                                      </td>
+                                      <td className="px-2 py-1 text-right tabular-nums">
+                                        {formatCurrency(row.precio_unitario)}
+                                      </td>
+                                      <td className="px-2.5 py-1 text-right font-semibold text-amber-300 tabular-nums">
+                                        {formatCurrency(row.cantidad * row.precio_unitario)}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setMaterialPasteText('')}
+                                className="h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-inter text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                              >
+                                Limpiar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyParsedMaterials('append')}
+                                className="h-8 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-poppins font-medium text-zinc-100 cursor-pointer"
+                              >
+                                Agregar a la lista
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyParsedMaterials('replace')}
+                                className="h-8 px-3 rounded-lg btn-mts-primary text-xs font-poppins font-semibold text-white cursor-pointer"
+                              >
+                                Reemplazar lista
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {/* Lista modular de partidas adaptada para Surface Duo, móviles y pantallas táctiles */}
-                    <div className="space-y-3 max-h-[380px] sm:max-h-[420px] overflow-y-auto pr-1 custom-scrollbar">
+                    <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1 custom-scrollbar">
                       {quoteForm.partidas.map((partida, idx) => {
+                        const itemTypeKey = ITEM_VIEW_TYPES[partida.tipo] ? partida.tipo : 'partida';
+                        const itemTypeMeta = ITEM_VIEW_TYPES[itemTypeKey];
                         const sub =
                           (parseFloat(partida.cantidad) || 0) *
                           (parseFloat(partida.precio_unitario) || 0);
@@ -2107,18 +2493,65 @@ export const QuotesPage = () => {
                             key={idx}
                             className="p-3 sm:p-4 bg-zinc-950/70 border border-zinc-800/90 rounded-2xl space-y-3 transition-all hover:border-zinc-700/80 shadow-md"
                           >
-                            {/* Cabecera de la Partida: Número e Importe Total */}
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
+                            {/* Cabecera del elemento: Tipo individual e Importe Total */}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="w-6 h-6 rounded-lg bg-zinc-900 border border-zinc-800 text-amber-400 text-xs font-bold flex items-center justify-center shrink-0">
                                   {idx + 1}
                                 </span>
                                 <span className="text-xs font-semibold text-zinc-200">
-                                  Partida #{idx + 1}
+                                  {itemTypeMeta.singular} #{idx + 1}
                                 </span>
+                                <div
+                                  role="group"
+                                  aria-label={`Tipo de elemento ${idx + 1}`}
+                                  className="inline-flex items-center p-0.5 rounded-lg bg-zinc-900/90 border border-zinc-800"
+                                >
+                                  {Object.values(ITEM_VIEW_TYPES).map((opt) => {
+                                    const isSelected = itemTypeKey === opt.key;
+                                    return (
+                                      <button
+                                        key={opt.key}
+                                        type="button"
+                                        onClick={() => handleChangePartidaTipo(idx, opt.key)}
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-poppins font-medium transition-colors cursor-pointer ${
+                                          isSelected
+                                            ? 'btn-mts-primary text-white shadow-sm'
+                                            : 'text-zinc-400 hover:text-zinc-200'
+                                        }`}
+                                      >
+                                        {opt.singular}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               </div>
 
                               <div className="flex items-center gap-2">
+                                {quoteForm.partidas.length > 1 && (
+                                  <div className="inline-flex items-center gap-0.5 bg-zinc-900 border border-zinc-800 rounded-lg p-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0}
+                                      onClick={() => handleMovePartida(idx, -1)}
+                                      className="p-1 rounded-md text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                                      title="Subir"
+                                      aria-label={`Subir elemento ${idx + 1}`}
+                                    >
+                                      <ArrowUp className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={idx === quoteForm.partidas.length - 1}
+                                      onClick={() => handleMovePartida(idx, 1)}
+                                      className="p-1 rounded-md text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                                      title="Bajar"
+                                      aria-label={`Bajar elemento ${idx + 1}`}
+                                    >
+                                      <ArrowDown className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                )}
                                 <span className="text-[11px] text-zinc-500 font-medium">Total:</span>
                                 <span className="text-xs sm:text-sm font-bold text-amber-400 font-poppins">
                                   {formatCurrency(sub)}
@@ -2126,24 +2559,39 @@ export const QuotesPage = () => {
                               </div>
                             </div>
 
-                            {/* Cuadro de texto modular de la descripción técnica */}
-                            <div className="rounded-xl border border-zinc-800 focus-within:border-amber-400 bg-zinc-900/60 transition-colors overflow-hidden">
-                              <textarea
-                                rows={2}
-                                required
-                                placeholder="Descripción técnica de la partida..."
-                                value={partida.descripcion}
-                                onChange={(e) =>
-                                  handleUpdatePartida(idx, 'descripcion', e.target.value)
-                                }
-                                className="w-full bg-transparent p-2.5 sm:p-3 text-xs text-zinc-200 outline-none resize-y min-h-[56px] leading-relaxed custom-scrollbar block placeholder-zinc-600 font-poppins"
-                              />
-                            </div>
+                            {/* Cuadro de texto enriquecido auto-adaptable al contenido y PDF */}
+                            <PartidaRichEditor
+                              value={partida.descripcion}
+                              placeholder={itemTypeMeta.placeholder}
+                              onPasteText={
+                                itemTypeKey === 'material'
+                                  ? (plain) => {
+                                      if (!looksLikeMaterialTablePaste(plain)) return false;
+                                      const parsed = parseMaterialTable(plain, materialPriceMode);
+                                      if (parsed.items.length < 2) return false;
+                                      const isBlankTargetCard = !(partida.descripcion || '').trim();
+                                      if (isBlankTargetCard) {
+                                        applyParsedMaterials('replace_at', parsed.items, idx);
+                                      } else {
+                                        setMaterialPasteText(plain);
+                                        setIsMaterialImporterOpen(true);
+                                        showToast(
+                                          `Se detectaron ${parsed.items.length} materiales en el portapapeles.`
+                                        );
+                                      }
+                                      return true;
+                                    }
+                                  : undefined
+                              }
+                              onChange={(val) =>
+                                handleUpdatePartida(idx, 'descripcion', val)
+                              }
+                            />
 
                             {/* Botones, controles y campos numéricos DEBAJO del cuadro de texto */}
                             <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-zinc-900">
                               <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-                                {/* Cantidad */}
+                                {/* Cantidad + Unidad opcional */}
                                 <div className="flex items-center gap-1.5 bg-zinc-900 border border-zinc-800/90 rounded-xl px-2.5 py-1.5 focus-within:border-amber-400 transition-colors">
                                   <label className="text-[11px] text-zinc-400 font-medium select-none">
                                     Cant:
@@ -2161,6 +2609,35 @@ export const QuotesPage = () => {
                                   />
                                 </div>
 
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[11px] text-zinc-400 font-medium select-none">
+                                    Unidad:
+                                  </span>
+                                  <GlideSelect
+                                    options={getUnidadSelectOptions(partida.unidad)}
+                                    value={partida.unidad || ''}
+                                    onChange={(val) =>
+                                      handleUpdatePartida(idx, 'unidad', val)
+                                    }
+                                    ariaLabel={`Unidad de cantidad para elemento ${idx + 1}`}
+                                    showTags
+                                    portal
+                                    accentColor="#fbbf24"
+                                    surfaceColor="#18181b"
+                                    highlightColor="#27272a"
+                                    textColor="#f4f4f5"
+                                    size="md"
+                                    radius={12}
+                                    menuWidth={218}
+                                    placement="bottom"
+                                    align="left"
+                                    popDuration={0}
+                                    glideDuration={180}
+                                    rememberPosition
+                                    className="font-poppins"
+                                  />
+                                </div>
+
                                 {/* Precio Unitario */}
                                 <div className="flex items-center gap-1.5 bg-zinc-900 border border-zinc-800/90 rounded-xl px-2.5 py-1.5 focus-within:border-amber-400 transition-colors">
                                   <label className="text-[11px] text-zinc-400 font-medium select-none">
@@ -2170,14 +2647,19 @@ export const QuotesPage = () => {
                                     type="number"
                                     min="0"
                                     step="any"
-                                    required
-                                    placeholder="0.00"
+                                    required={itemTypeKey !== 'concepto'}
+                                    placeholder={itemTypeKey === 'concepto' ? '0.00' : '0.00'}
                                     value={partida.precio_unitario}
                                     onChange={(e) =>
                                       handleUpdatePartida(idx, 'precio_unitario', e.target.value)
                                     }
                                     className="w-24 sm:w-28 bg-transparent text-xs text-zinc-200 outline-none text-right font-semibold"
                                   />
+                                  {itemTypeKey === 'concepto' && (
+                                    <span className="text-[10px] text-zinc-500 font-inter select-none">
+                                      (acepta $0)
+                                    </span>
+                                  )}
                                 </div>
                               </div>
 
@@ -2188,7 +2670,7 @@ export const QuotesPage = () => {
                                     type="button"
                                     onClick={() => handleRemovePartida(idx)}
                                     className="h-9 px-3 bg-red-950/25 hover:bg-red-950/50 border border-red-900/40 text-red-400 hover:text-red-300 rounded-xl text-xs font-poppins flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                                    title="Eliminar esta partida"
+                                    title="Eliminar este elemento"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                     <span className="text-[11px] font-semibold">Eliminar</span>
@@ -2200,15 +2682,20 @@ export const QuotesPage = () => {
                         );
                       })}
 
-                      {/* Botón secundario para agregar otra partida al final de la lista */}
-                      <button
-                        type="button"
-                        onClick={handleAddPartida}
-                        className="w-full py-2.5 border border-dashed border-zinc-800 hover:border-amber-400/60 rounded-xl text-xs font-poppins text-zinc-400 hover:text-amber-400 flex items-center justify-center gap-1.5 transition-colors cursor-pointer bg-zinc-950/30 hover:bg-zinc-900/40"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>+ Agregar otra partida</span>
-                      </button>
+                      {/* Botones secundarios para agregar otro elemento al final de la lista */}
+                      <div className="grid grid-cols-3 gap-2">
+                        {Object.values(ITEM_VIEW_TYPES).map((opt) => (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => handleAddPartida(opt.key)}
+                            className="py-2.5 px-2 border border-dashed border-zinc-800 hover:border-amber-400/60 rounded-xl text-xs font-poppins text-zinc-400 hover:text-amber-400 flex items-center justify-center gap-1 transition-colors cursor-pointer bg-zinc-950/30 hover:bg-zinc-900/40"
+                          >
+                            <Plus className="w-3.5 h-3.5 shrink-0" />
+                            <span>{opt.singular}</span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
                     {/* Previsualización en Vivo de Importes */}
@@ -2594,35 +3081,41 @@ export const QuotesPage = () => {
                 </div>
               </div>
 
-              {/* Atención a (Correo) con registro de envíos anteriores */}
+              {/* Atención a (Nombre o correo) con registro de envíos anteriores */}
               {(() => {
-                const activeEmail =
-                  selectedQuoteDetail.correo_contacto || selectedQuoteDetail.atencion_a || '';
-                const looksLikeEmail = activeEmail.includes('@');
+                const displayAttention =
+                  selectedQuoteDetail.atencion_a || selectedQuoteDetail.correo_contacto || '';
+                const emailToUse =
+                  selectedQuoteDetail.correo_contacto ||
+                  (displayAttention.includes('@') ? displayAttention : '');
+                const hasSeparateEmail =
+                  Boolean(selectedQuoteDetail.correo_contacto) &&
+                  selectedQuoteDetail.correo_contacto.trim().toLowerCase() !==
+                    displayAttention.trim().toLowerCase();
                 return (
                   <div className="p-3 bg-zinc-950/60 border border-zinc-800 rounded-xl space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-poppins text-zinc-300 font-semibold flex items-center gap-1.5">
                         <Mail className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        <span>Atención a (Correo)</span>
+                        <span>Atención a (Nombre o correo)</span>
                       </span>
 
                       {!isEditingDetailEmail && (
                         <div className="flex items-center gap-1.5">
-                          {activeEmail && (
+                          {(emailToUse || displayAttention) && (
                             <button
                               type="button"
-                              onClick={() => handleCopyEmail(activeEmail)}
+                              onClick={() => handleCopyEmail(emailToUse || displayAttention)}
                               className="px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-inter text-zinc-300 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
-                              title="Copiar correo"
+                              title="Copiar correo o contacto"
                             >
                               <Copy className="w-3 h-3" />
                               <span>Copiar</span>
                             </button>
                           )}
-                          {looksLikeEmail && (
+                          {emailToUse && (
                             <a
-                              href={`mailto:${activeEmail}?subject=${encodeURIComponent(
+                              href={`mailto:${emailToUse}?subject=${encodeURIComponent(
                                 `Cotización ${selectedQuoteDetail.numero_presupuesto} - ${selectedQuoteDetail.nombre_proyecto}`
                               )}`}
                               className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-[11px] font-inter text-amber-300 inline-flex items-center gap-1 transition-colors"
@@ -2635,13 +3128,14 @@ export const QuotesPage = () => {
                           <button
                             type="button"
                             onClick={() => {
-                              setDetailEmailValue(activeEmail);
+                              setDetailEmailValue(displayAttention);
+                              setDetailLinkedEmail(selectedQuoteDetail.correo_contacto || '');
                               setIsEditingDetailEmail(true);
                             }}
                             className="px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-inter text-amber-400 hover:text-amber-300 inline-flex items-center gap-1 transition-colors cursor-pointer"
                           >
                             <Pencil className="w-3 h-3" />
-                            <span>{activeEmail ? 'Cambiar' : 'Registrar correo'}</span>
+                            <span>{displayAttention ? 'Cambiar / Agregar correo' : 'Registrar correo'}</span>
                           </button>
                         </div>
                       )}
@@ -2656,9 +3150,14 @@ export const QuotesPage = () => {
                           onChange={setDetailEmailValue}
                           savedEmails={savedEmails}
                           clienteId={selectedQuoteDetail.cliente_id}
+                          onEmailRegistered={(saved) => {
+                            if (saved?.correo) {
+                              setDetailLinkedEmail(saved.correo);
+                            }
+                          }}
                           onSaveNew={handleSaveNewEmail}
                           onDeleteSaved={handleDeleteSavedEmail}
-                          placeholder="Elegir correo anterior o escribir uno nuevo..."
+                          placeholder="Nombre, correo anterior o agregar nuevo correo..."
                         />
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
@@ -2680,13 +3179,20 @@ export const QuotesPage = () => {
                         </div>
                       </div>
                     ) : (
-                      <p className="text-xs font-inter text-zinc-200 truncate">
-                        {activeEmail || (
-                          <span className="text-zinc-500">
-                            Sin correo asignado. Regístralo para reutilizarlo en futuras cotizaciones.
-                          </span>
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-inter text-zinc-200 truncate">
+                          {displayAttention || (
+                            <span className="text-zinc-500">
+                              Sin contacto asignado. Agrega un nombre o correo para reutilizarlo.
+                            </span>
+                          )}
+                        </p>
+                        {hasSeparateEmail && (
+                          <p className="text-[11px] font-inter text-amber-300/90 truncate">
+                            Correo guardado: {selectedQuoteDetail.correo_contacto}
+                          </p>
                         )}
-                      </p>
+                      </div>
                     )}
                   </div>
                 );
@@ -2743,12 +3249,15 @@ export const QuotesPage = () => {
                                 {formatCurrency(rowImporte)}
                               </span>
                             </div>
-                            <div className="p-2 rounded-lg bg-zinc-900/60 border border-zinc-800/60 text-xs text-zinc-200 leading-relaxed whitespace-pre-wrap break-words">
-                              {item.descripcion}
+                            <div className="p-2.5 rounded-lg bg-zinc-900/60 border border-zinc-800/60 text-xs text-zinc-200 font-poppins">
+                              <FormattedPartidaText text={item.descripcion} />
                             </div>
                             <div className="flex items-center justify-between text-[11px] text-zinc-400 pt-1.5 border-t border-zinc-900">
                               <span>
-                                Cant: <strong className="text-zinc-200">{item.cantidad}</strong>
+                                Cant:{' '}
+                                <strong className="text-zinc-200">
+                                  {formatCantidadWithUnidad(item.cantidad, item.unidad)}
+                                </strong>
                               </span>
                               <span>
                                 P.U:{' '}
@@ -2780,11 +3289,16 @@ export const QuotesPage = () => {
                             return (
                               <tr key={item.id} className="hover:bg-zinc-800/20">
                                 <td className="px-2 sm:px-3 py-2 text-center text-zinc-400 font-poppins">
-                                  {item.cantidad}
+                                  <span>{item.cantidad}</span>
+                                  {item.unidad && (
+                                    <span className="block text-[10px] text-zinc-500 leading-tight mt-0.5">
+                                      {item.unidad}
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="px-2 sm:px-3 py-2 min-w-[220px]">
-                                  <div className="p-2 rounded-lg bg-zinc-950/70 border border-zinc-800/80 text-xs text-zinc-200 leading-relaxed whitespace-pre-wrap break-words max-h-32 overflow-y-auto custom-scrollbar font-sans">
-                                    {item.descripcion}
+                                  <div className="p-2.5 rounded-lg bg-zinc-950/70 border border-zinc-800/80 text-xs text-zinc-200 max-h-44 overflow-y-auto custom-scrollbar font-sans">
+                                    <FormattedPartidaText text={item.descripcion} />
                                   </div>
                                 </td>
                                 <td className="px-2 sm:px-3 py-2 text-right text-zinc-400">

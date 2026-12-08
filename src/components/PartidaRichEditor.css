@@ -1,0 +1,71 @@
+.partida-editor-surface {
+  min-height: 76px;
+  outline: none;
+  word-break: break-word;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+
+.partida-editor-surface:empty::before {
+  content: attr(data-placeholder);
+  color: #52525b;
+  pointer-events: none;
+}
+
+.partida-editor-surface[data-empty='true']::before {
+  content: attr(data-placeholder);
+  color: #52525b;
+  pointer-events: none;
+  position: absolute;
+}
+
+.partida-editor-surface strong,
+.partida-editor-surface b {
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.partida-editor-surface ul,
+.partida-editor-surface ol {
+  margin: 0.2rem 0;
+  padding-left: 1.25rem;
+}
+
+.partida-editor-surface ul[data-list-type='dash'] {
+  list-style: none;
+  padding-left: 1.2rem;
+}
+
+.partida-editor-surface ul[data-list-type='dash'] > li {
+  position: relative;
+}
+
+.partida-editor-surface ul[data-list-type='dash'] > li::before {
+  content: '—';
+  position: absolute;
+  left: -1.15rem;
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.partida-editor-surface ul[data-list-type='bullet'] {
+  list-style-type: disc;
+}
+
+.partida-editor-surface ul[data-list-type='bullet'] > li::marker {
+  color: #fbbf24;
+}
+
+.partida-editor-surface ol {
+  list-style-type: decimal;
+  padding-left: 1.4rem;
+}
+
+.partida-editor-surface ol > li::marker {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.partida-editor-surface li {
+  margin: 0.1rem 0;
+}

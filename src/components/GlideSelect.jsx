@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { ArrowDown01Icon, Tick02Icon } from '@hugeicons/core-free-icons';
 
@@ -49,7 +50,8 @@ export default function GlideSelect({
   rememberPosition = true,
   disabled = false,
   ariaLabel = 'Select',
-  className = ''
+  className = '',
+  portal = false
 }) {
   const items = options.map(norm);
   const [inner, setInner] = useState(defaultValue ?? '');
@@ -58,6 +60,7 @@ export default function GlideSelect({
   const [phase, setPhase] = useState('closed');
   const [active, setActive] = useState(null);
   const [side, setSide] = useState(placement);
+  const [portalPos, setPortalPos] = useState(null);
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
   const menuRef = useRef(null);
@@ -77,13 +80,23 @@ export default function GlideSelect({
     if (!el || !root) return;
     const r = root.getBoundingClientRect();
     const need = el.offsetHeight + MENU_GAP;
-    setSide(
+    const nextSide =
       placement === 'bottom' && r.bottom + need > window.innerHeight
         ? 'top'
         : placement === 'top' && r.top - need < 0
           ? 'bottom'
-          : placement
-    );
+          : placement;
+    setSide(nextSide);
+    if (portal) {
+      const mw = el.offsetWidth || (typeof menuWidth === 'number' ? menuWidth : r.width);
+      const rawLeft = align === 'right' ? r.right - mw : r.left;
+      const clampedLeft = Math.max(8, Math.min(rawLeft, window.innerWidth - mw - 8));
+      const top =
+        nextSide === 'bottom'
+          ? Math.min(r.bottom + MENU_GAP, window.innerHeight - el.offsetHeight - 8)
+          : Math.max(8, r.top - el.offsetHeight - MENU_GAP);
+      setPortalPos({ top, left: clampedLeft });
+    }
     el.style.transitionDuration = instant.current ? '0ms' : '';
     el.dataset.state = 'closed';
     void el.offsetHeight;
@@ -186,12 +199,36 @@ export default function GlideSelect({
   useEffect(() => {
     if (phase === 'closed') return undefined;
     const onDown = e => {
-      if (rootRef.current && !rootRef.current.contains(e.target)) close('pop');
+      if (
+        (rootRef.current && rootRef.current.contains(e.target)) ||
+        (menuRef.current && menuRef.current.contains(e.target))
+      ) {
+        return;
+      }
+      close('pop');
+    };
+    const onViewportScroll = e => {
+      if (!portal) return;
+      if (menuRef.current && menuRef.current.contains(e.target)) return;
+      close('instant');
+    };
+    const onResize = () => {
+      if (portal) close('instant');
     };
     document.addEventListener('pointerdown', onDown, true);
-    return () => document.removeEventListener('pointerdown', onDown, true);
+    if (portal) {
+      window.addEventListener('scroll', onViewportScroll, true);
+      window.addEventListener('resize', onResize);
+    }
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      if (portal) {
+        window.removeEventListener('scroll', onViewportScroll, true);
+        window.removeEventListener('resize', onResize);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase]);
+  }, [phase, portal]);
   useEffect(() => {
     if (disabled && phase !== 'closed') close('instant');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -235,6 +272,89 @@ export default function GlideSelect({
   };
 
   const origin = `${side === 'bottom' ? 'top' : 'bottom'} ${align}`;
+  const gsVars = {
+    '--gs-accent': accentColor,
+    '--gs-surface': surfaceColor,
+    '--gs-highlight': highlightColor,
+    '--gs-text': textColor,
+    '--gs-radius': `${radius}px`,
+    '--gs-inner-radius': `${Math.max(3, radius - 4)}px`,
+    '--gs-chip': `${S.chip}px`,
+    '--gs-row': `${S.row}px`,
+    '--gs-font': `${S.font}px`,
+    '--gs-menu-w': typeof menuWidth === 'number' ? `${menuWidth}px` : menuWidth,
+    '--gs-pop': `${popDuration}ms`,
+    '--gs-pop-out': `${popOut}ms`,
+    '--gs-glide': `${glideDuration}ms`,
+    '--gs-origin': origin
+  };
+
+  const menuNode =
+    phase !== 'closed' ? (
+      <div
+        ref={menuRef}
+        className="glide-select__menu"
+        data-state="open"
+        data-side={side}
+        data-align={align}
+        style={
+          portal
+            ? {
+                ...gsVars,
+                position: 'fixed',
+                zIndex: 9999,
+                top: portalPos ? `${portalPos.top}px` : '-9999px',
+                left: portalPos ? `${portalPos.left}px` : '-9999px',
+                right: 'auto',
+                bottom: 'auto',
+                width: typeof menuWidth === 'number' ? `${menuWidth}px` : menuWidth,
+                minWidth: typeof menuWidth === 'number' ? `${menuWidth}px` : 'max-content'
+              }
+            : undefined
+        }
+      >
+        <div
+          id={`${id}-list`}
+          role="listbox"
+          aria-label={ariaLabel}
+          className="glide-select__list"
+          data-live={active !== null ? '' : undefined}
+          onPointerOver={onListOver}
+          onPointerLeave={() => {
+            if (!scrub.current && !rememberPosition) setActive(null);
+          }}
+          onPointerDown={onListDown}
+          onPointerMove={onListMove}
+          onPointerUp={onListUp}
+          onPointerCancel={onListUp}
+          onLostPointerCapture={onListUp}
+        >
+          <span ref={pillRef} className="glide-select__pill" aria-hidden="true" />
+          {items.map((it, i) => (
+            <div
+              key={it.value}
+              id={`${id}-${i}`}
+              role="option"
+              aria-selected={i === selected}
+              data-index={i}
+              className="glide-select__option"
+              onClick={() => {
+                if (phase === 'open') pick(i, false);
+              }}
+            >
+              <span className="glide-select__name" title={typeof it.label === 'string' ? it.label : undefined}>
+                {it.label}
+              </span>
+              {showTags && it.tag ? <span className="glide-select__tag">{it.tag}</span> : null}
+              <span className="glide-select__check" data-on={i === selected ? '' : undefined} aria-hidden="true">
+                <HugeiconsIcon icon={Tick02Icon} size={13} strokeWidth={2.5} />
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    ) : null;
+
   return (
     <div
       ref={rootRef}
@@ -242,22 +362,7 @@ export default function GlideSelect({
       data-size={size}
       data-disabled={disabled ? '' : undefined}
       data-state={phase === 'open' ? 'open' : 'closed'}
-      style={{
-        '--gs-accent': accentColor,
-        '--gs-surface': surfaceColor,
-        '--gs-highlight': highlightColor,
-        '--gs-text': textColor,
-        '--gs-radius': `${radius}px`,
-        '--gs-inner-radius': `${Math.max(3, radius - 4)}px`,
-        '--gs-chip': `${S.chip}px`,
-        '--gs-row': `${S.row}px`,
-        '--gs-font': `${S.font}px`,
-        '--gs-menu-w': typeof menuWidth === 'number' ? `${menuWidth}px` : menuWidth,
-        '--gs-pop': `${popDuration}ms`,
-        '--gs-pop-out': `${popOut}ms`,
-        '--gs-glide': `${glideDuration}ms`,
-        '--gs-origin': origin
-      }}
+      style={gsVars}
       onAnimationEnd={e => {
         if (e.animationName === 'gs-swap' && rootRef.current) delete rootRef.current.dataset.swap;
       }}
@@ -288,49 +393,7 @@ export default function GlideSelect({
           <HugeiconsIcon icon={ArrowDown01Icon} size={12} strokeWidth={2.5} />
         </span>
       </button>
-      {phase !== 'closed' ? (
-        <div ref={menuRef} className="glide-select__menu" data-state="open" data-side={side} data-align={align}>
-          <div
-            id={`${id}-list`}
-            role="listbox"
-            aria-label={ariaLabel}
-            className="glide-select__list"
-            data-live={active !== null ? '' : undefined}
-            onPointerOver={onListOver}
-            onPointerLeave={() => {
-              if (!scrub.current && !rememberPosition) setActive(null);
-            }}
-            onPointerDown={onListDown}
-            onPointerMove={onListMove}
-            onPointerUp={onListUp}
-            onPointerCancel={onListUp}
-            onLostPointerCapture={onListUp}
-          >
-            <span ref={pillRef} className="glide-select__pill" aria-hidden="true" />
-            {items.map((it, i) => (
-              <div
-                key={it.value}
-                id={`${id}-${i}`}
-                role="option"
-                aria-selected={i === selected}
-                data-index={i}
-                className="glide-select__option"
-                onClick={() => {
-                  if (phase === 'open') pick(i, false);
-                }}
-              >
-                <span className="glide-select__name" title={typeof it.label === 'string' ? it.label : undefined}>
-                  {it.label}
-                </span>
-                {showTags && it.tag ? <span className="glide-select__tag">{it.tag}</span> : null}
-                <span className="glide-select__check" data-on={i === selected ? '' : undefined} aria-hidden="true">
-                  <HugeiconsIcon icon={Tick02Icon} size={13} strokeWidth={2.5} />
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
+      {portal && typeof document !== 'undefined' ? createPortal(menuNode, document.body) : menuNode}
     </div>
   );
 }

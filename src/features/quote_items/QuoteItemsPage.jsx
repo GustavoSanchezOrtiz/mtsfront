@@ -24,6 +24,13 @@ import {
 } from 'lucide-react';
 import apiClient from '../../lib/axios';
 import GlideSelect from '../../components/GlideSelect';
+import PartidaRichEditor from '../../components/PartidaRichEditor';
+import FormattedPartidaText from '../../components/FormattedPartidaText';
+import { stripPartidaFormatting } from '../../lib/partidaFormat';
+import {
+  getUnidadSelectOptions,
+  formatCantidadWithUnidad,
+} from '../../lib/quantityUnits';
 import {
   Skeleton,
   CardsGridSkeleton,
@@ -71,6 +78,7 @@ export const QuoteItemsPage = () => {
     cotizacion_id: '',
     descripcion: '',
     cantidad: '1',
+    unidad: '',
     precio_unitario: '',
   };
   const [itemForm, setItemForm] = useState(initialForm);
@@ -270,6 +278,7 @@ export const QuoteItemsPage = () => {
       cotizacion_id: matchedQuote ? String(matchedQuote.id) : '',
       descripcion: '',
       cantidad: '1',
+      unidad: '',
       precio_unitario: '',
     });
     setFormError(null);
@@ -283,6 +292,7 @@ export const QuoteItemsPage = () => {
       cotizacion_id: String(item.cotizacion_id),
       descripcion: item.descripcion || '',
       cantidad: String(item.cantidad ?? 1),
+      unidad: item.unidad || '',
       precio_unitario: String(item.precio_unitario ?? ''),
     });
     setFormError(null);
@@ -317,10 +327,13 @@ export const QuoteItemsPage = () => {
       setIsSubmitting(true);
       setFormError(null);
 
+      const cleanUnidad = (itemForm.unidad || '').trim() || null;
+
       if (editingItemId) {
         await apiClient.put(`/partidas-cotizacion/${editingItemId}`, {
           descripcion: itemForm.descripcion.trim(),
           cantidad: Number(cant.toFixed(2)),
+          unidad: cleanUnidad,
           precio_unitario: Number(precio.toFixed(2)),
         });
         showToast('Partida actualizada correctamente.');
@@ -329,6 +342,7 @@ export const QuoteItemsPage = () => {
           cotizacion_id: Number(itemForm.cotizacion_id),
           descripcion: itemForm.descripcion.trim(),
           cantidad: Number(cant.toFixed(2)),
+          unidad: cleanUnidad,
           precio_unitario: Number(precio.toFixed(2)),
         });
         showToast('Partida agregada exitosamente.');
@@ -354,7 +368,7 @@ export const QuoteItemsPage = () => {
    */
   const handleDeleteItem = async (item) => {
     const confirmed = window.confirm(
-      `¿Deseas eliminar la partida "${item.descripcion.slice(0, 45)}"?`
+      `¿Deseas eliminar la partida "${stripPartidaFormatting(item.descripcion).slice(0, 45)}"?`
     );
     if (!confirmed) return;
 
@@ -744,12 +758,17 @@ export const QuoteItemsPage = () => {
                         {item.cotizacion_folio || quoteObj?.numero_presupuesto || 'Presupuesto'}
                       </td>
                       <td className="py-3 px-4 min-w-[280px] max-w-xl font-sans">
-                        <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 hover:border-zinc-700/80 transition-colors text-xs text-zinc-100 leading-relaxed whitespace-pre-wrap break-words max-h-36 overflow-y-auto custom-scrollbar shadow-inner">
-                          {item.descripcion}
+                        <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 hover:border-zinc-700/80 transition-colors text-xs text-zinc-100 max-h-44 overflow-y-auto custom-scrollbar shadow-inner">
+                          <FormattedPartidaText text={item.descripcion} />
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-center text-zinc-300 whitespace-nowrap">
-                        {Number(item.cantidad)}
+                        <span>{Number(item.cantidad)}</span>
+                        {item.unidad && (
+                          <span className="block text-[10px] text-zinc-500 leading-tight mt-0.5">
+                            {item.unidad}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-right text-zinc-300 whitespace-nowrap">
                         {formatCurrency(item.precio_unitario)}
@@ -827,7 +846,7 @@ export const QuoteItemsPage = () => {
                       onClick={(e) => e.stopPropagation()}
                     >
                       <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs sm:text-[10px] font-poppins font-medium bg-[#6366F1]/10 text-[#818CF8] border border-[#6366F1]/30">
-                        x{Number(item.cantidad)}
+                        {formatCantidadWithUnidad(item.cantidad, item.unidad)}
                       </span>
 
                       <div className="relative">
@@ -854,10 +873,10 @@ export const QuoteItemsPage = () => {
                   )}
 
                   {/* Cuadrado Modular de Descripción Completa */}
-                  <div className="mt-2.5 p-3 sm:p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 group-hover:border-zinc-700/80 transition-colors shadow-inner min-h-[96px] max-h-48 overflow-y-auto custom-scrollbar">
-                    <p className="font-sans text-xs sm:text-[13px] text-zinc-200 leading-relaxed whitespace-pre-wrap break-words select-text">
-                      {item.descripcion}
-                    </p>
+                  <div className="mt-2.5 p-3 sm:p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800/80 group-hover:border-zinc-700/80 transition-colors shadow-inner min-h-[96px] max-h-56 overflow-y-auto custom-scrollbar">
+                    <div className="font-sans text-xs sm:text-[13px] text-zinc-200 select-text">
+                      <FormattedPartidaText text={item.descripcion} />
+                    </div>
                   </div>
                 </div>
 
@@ -968,19 +987,15 @@ export const QuoteItemsPage = () => {
                   <label className="text-[11px] font-poppins text-zinc-400 block font-semibold">
                     Descripción técnica *
                   </label>
-                  <div className="rounded-xl overflow-hidden border border-zinc-800 focus-within:border-amber-400 bg-zinc-950/70 transition-colors shadow-inner">
-                    <textarea
-                      rows={4}
-                      required
-                      placeholder="Detalle completo del servicio, suministro, maquinado o fabricación..."
-                      value={itemForm.descripcion}
-                      onChange={(e) => setItemForm({ ...itemForm, descripcion: e.target.value })}
-                      className="w-full p-3 bg-transparent text-sm sm:text-xs text-zinc-200 placeholder-zinc-600 outline-none transition-colors resize-y min-h-[96px] leading-relaxed custom-scrollbar block"
-                    />
-                  </div>
+                  <PartidaRichEditor
+                    minHeight={110}
+                    value={itemForm.descripcion}
+                    placeholder="Detalle completo del servicio, suministro, maquinado o fabricación..."
+                    onChange={(val) => setItemForm((prev) => ({ ...prev, descripcion: val }))}
+                  />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="space-y-1">
                     <label className="text-[11px] font-poppins text-zinc-400 block font-semibold">
                       Cantidad *
@@ -993,6 +1008,32 @@ export const QuoteItemsPage = () => {
                       value={itemForm.cantidad}
                       onChange={(e) => setItemForm({ ...itemForm, cantidad: e.target.value })}
                       className="w-full h-10 sm:h-9 px-3 bg-zinc-950/70 border border-zinc-800 rounded-xl text-sm sm:text-xs text-zinc-200 font-poppins focus:border-amber-400 outline-none transition-colors"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-poppins text-zinc-400 block font-semibold">
+                      Unidad
+                    </label>
+                    <GlideSelect
+                      options={getUnidadSelectOptions(itemForm.unidad)}
+                      value={itemForm.unidad || ''}
+                      onChange={(val) => setItemForm({ ...itemForm, unidad: val })}
+                      ariaLabel="Unidad de cantidad"
+                      showTags
+                      portal
+                      accentColor="#fbbf24"
+                      surfaceColor="#18181b"
+                      highlightColor="#27272a"
+                      textColor="#f4f4f5"
+                      size="md"
+                      radius={12}
+                      menuWidth={218}
+                      placement="bottom"
+                      align="left"
+                      popDuration={0}
+                      glideDuration={180}
+                      rememberPosition
+                      className="w-full font-poppins [&_.glide-select__trigger]:w-full [&_.glide-select__trigger]:h-10 sm:[&_.glide-select__trigger]:h-9 [&_.glide-select__trigger]:rounded-xl [&_.glide-select__trigger]:bg-zinc-950/70 [&_.glide-select__trigger]:border-zinc-800"
                     />
                   </div>
                   <div className="space-y-1">
@@ -1088,8 +1129,8 @@ export const QuoteItemsPage = () => {
                     <span className="text-[10px] font-poppins text-amber-400 block font-semibold mb-1.5">
                       Descripción modular de la partida
                     </span>
-                    <div className="text-zinc-100 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap break-words font-sans max-h-60 overflow-y-auto custom-scrollbar select-text">
-                      {selectedItemDetail.descripcion}
+                    <div className="text-zinc-100 text-xs sm:text-sm font-sans max-h-64 overflow-y-auto custom-scrollbar select-text">
+                      <FormattedPartidaText text={selectedItemDetail.descripcion} />
                     </div>
                   </div>
 
@@ -1112,7 +1153,9 @@ export const QuoteItemsPage = () => {
                       <div className="pt-3 border-t border-zinc-800/80 space-y-1.5 font-poppins">
                         <div className="flex justify-between text-zinc-400">
                           <span>Cantidad:</span>
-                          <span className="text-zinc-200">{Number(selectedItemDetail.cantidad)}</span>
+                          <span className="text-zinc-200">
+                            {formatCantidadWithUnidad(selectedItemDetail.cantidad, selectedItemDetail.unidad)}
+                          </span>
                         </div>
                         <div className="flex justify-between text-zinc-400">
                           <span>Precio unitario:</span>
