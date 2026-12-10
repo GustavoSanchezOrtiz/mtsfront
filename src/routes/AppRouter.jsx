@@ -20,6 +20,7 @@ import {
   KeyRound,
   LogOut,
   UserCheck,
+  ClipboardCheck,
 } from 'lucide-react';
 import { useAuth } from '../store/useAuth';
 import { isTokenExpiringSoon, refreshSession } from '../lib/axios';
@@ -31,6 +32,7 @@ const ClientsPage = lazy(() => import('../features/clients/ClientsPage'));
 const PlantsPage = lazy(() => import('../features/plants/PlantsPage'));
 const QuotesPage = lazy(() => import('../features/quotes/QuotesPage'));
 const QuoteItemsPage = lazy(() => import('../features/quote_items/QuoteItemsPage'));
+const ActionReportsPage = lazy(() => import('../features/action_reports/ActionReportsPage'));
 const ExpensesPage = lazy(() => import('../features/expenses/ExpensesPage'));
 const CompanyPage = lazy(() => import('../features/company/CompanyPage'));
 const UsersPage = lazy(() => import('../features/users/UsersPage'));
@@ -83,6 +85,7 @@ export const MainLayout = () => {
         { to: '/', label: 'Inicio', icon: LayoutDashboard },
         { to: '/cotizaciones', label: 'Cotizaciones', icon: FileText },
         { to: '/partidas', label: 'Partidas', icon: Layers },
+        { to: '/reportes-accion', label: 'Reportes', icon: ClipboardCheck },
         { to: '/gastos', label: 'Gastos', icon: Wallet },
         { to: '/clientes', label: 'Clientes', icon: Users },
         { to: '/plantas', label: 'Plantas', icon: Factory },
@@ -100,6 +103,7 @@ export const MainLayout = () => {
         { label: 'Inicio', link: '/', ariaLabel: 'Ir al panel de inicio' },
         { label: 'Cotizaciones', link: '/cotizaciones', ariaLabel: 'Ir al módulo de cotizaciones' },
         { label: 'Partidas', link: '/partidas', ariaLabel: 'Ir al catálogo de partidas' },
+        { label: 'Reportes de Acción', link: '/reportes-accion', ariaLabel: 'Ir al generador de reportes de acción' },
         { label: 'Gastos', link: '/gastos', ariaLabel: 'Ir al módulo de gastos reales' },
         { label: 'Clientes', link: '/clientes', ariaLabel: 'Ir al directorio de clientes' },
         { label: 'Plantas', link: '/plantas', ariaLabel: 'Ir al directorio de plantas' },
@@ -323,6 +327,7 @@ export const AppRouter = () => {
             <Route element={<AdminRoute />}>
               <Route path="/cotizaciones" element={<QuotesPage />} />
               <Route path="/partidas" element={<QuoteItemsPage />} />
+              <Route path="/reportes-accion" element={<ActionReportsPage />} />
               <Route path="/clientes" element={<ClientsPage />} />
               <Route path="/plantas" element={<PlantsPage />} />
               <Route path="/empresa" element={<CompanyPage />} />
